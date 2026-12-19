@@ -55,7 +55,7 @@ pip install -r requirements.txt
 
 Запуск скрипта осуществляется через терминал с передачей необходимых аргументов.
 
-### Примеры команд:
+### Примеры команд (cmd должна быть открыта в той же папке, что и py-файл):
 
 1. **Парсинг одного заклинания (по умолчанию в формат LSS JSON):**
 
@@ -77,11 +77,14 @@ python ttgclubAPI_Spells_toLSS_CLI.py -s shield-of-faith-phb -fmt all
 
 ### EXE-вариант
 
-Так же есть возможность использовать `.exe`, если не хочется возиться с Python.
+Так же есть возможность использовать `.exe`, если не хочется возиться или **НЕ** установлен Python.
 
-Если у вас **НЕ установлен** Python: [Клик](https://github.com/Lizardeon/TTGClubSpells_toLSS_CLI/blob/main/ttgclubAPI_Spells_toLSS_CLI_pyfree.exe)
+[Клик](https://github.com/Lizardeon/TTGClubSpells_toLSS_CLI/blob/main/ttgclubAPI_Spells_toLSS_CLI.exe)
 
-Если у вас **установлен** Python: [Клик](https://github.com/Lizardeon/TTGClubSpells_toLSS_CLI/blob/main/ttgclubAPI_Spells_toLSS_CLI.exe)
+Использовать так же, только чуть по-другому (использовать cmd всё ещё нужно):
+```
+ttgclubAPI_Spells_toLSS_CLI.exe -s shield-of-faith-phb -fmt all
+```
 
 ### Доступные аргументы:
 
