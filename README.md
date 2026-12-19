@@ -75,6 +75,14 @@ python ttgclubAPI_Spells_toLSS_CLI.py -f list1.txt -fmt json-array -o ./output
 python ttgclubAPI_Spells_toLSS_CLI.py -s shield-of-faith-phb -fmt all
 ```
 
+### EXE-вариант
+
+Так же есть возможность использовать `.exe`, если не хочется возиться с Python.
+
+Если у вас **НЕ установлен** Python: [Клик](https://github.com/Lizardeon/TTGClubSpells_toLSS_CLI/blob/main/ttgclubAPI_Spells_toLSS_CLI_pyfree.exe)
+
+Если у вас **установлен** Python: [Клик](https://github.com/Lizardeon/TTGClubSpells_toLSS_CLI/blob/main/ttgclubAPI_Spells_toLSS_CLI.exe)
+
 ### Доступные аргументы:
 
 * `-s`, `--spell` — Имя заклинания (часть URL после `/spells/`) или его полный URL-адрес.
@@ -82,13 +90,15 @@ python ttgclubAPI_Spells_toLSS_CLI.py -s shield-of-faith-phb -fmt all
 * `-o`, `--output` — Директория для сохранения итоговых файлов (по умолчанию `.`).
 * `-fmt`, `--format` — Формат вывода. Варианты: `lss` (по умолчанию), `md`, `all`, `json-array`.
 
-## 📝 Структура проекта
+## 📝
 ```text
 ├── ttgclubAPI_Spells_toLSS_CLI.py  # Основной скрипт парсера
 ├── list1.txt                   # Пример списка заклинаний (Источник 2)
 ├── list2.txt                   # Пример списка заклинаний (Источник 1)
 └── requirements.txt            # Список зависимостей проекта
 ```
+
+---
 
 ## ⚠️ Дисклеймер
 
