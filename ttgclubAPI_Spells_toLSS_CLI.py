@@ -1,4 +1,5 @@
 import argparse
+import html as html_lib
 import json
 import re
 import requests
@@ -71,7 +72,7 @@ def fetch_spell(spell_id: str) -> dict[str, Any]:
     """Загружает JSON заклинания по его идентификатору (с кэшем)."""
     url = f"{BASE_URL}/{spell_id}"
 
-    cache_dir = Path("cache")
+    cache_dir = Path("spells-cache")
     cache_file = cache_dir / f"{spell_id}.json"
     cache_dir.mkdir(parents=True, exist_ok=True)
 
@@ -123,6 +124,52 @@ def convert_dice_ru_to_en(text: str) -> str:
 
 def strip_html(text: str) -> str:
     return re.sub(r"<[^>]+>", "", text or "")
+
+
+# --- Рендер описаний (поддержка структурированных блоков) ---
+
+def render_node(node: Any) -> str:
+    """
+    Рекурсивно превращает узел description в HTML.
+    Поддерживает: строки, text, bold, italic, list (ul/ol), li.
+    """
+    if isinstance(node, str):
+        # Строки верхнего уровня оборачиваем в <p>, @теги остаются
+        # и обрабатываются позже через strip_tags().
+        return f"<p>{node}</p>"
+
+    if isinstance(node, dict):
+        ntype = node.get("type")
+        content = node.get("content")
+
+        if ntype == "text":
+            return html_lib.escape(str(node.get("text", "")))
+
+        if ntype == "bold":
+            inner = "".join(render_node(c) for c in (content or []))
+            return f"<strong>{inner}</strong>"
+
+        if ntype == "italic":
+            inner = "".join(render_node(c) for c in (content or []))
+            return f"<em>{inner}</em>"
+
+        if ntype == "list":
+            ordered = node.get("ordered", False)
+            tag = "ol" if ordered else "ul"
+            items = "".join(render_node(c) for c in (content or []))
+            return f"<{tag}>{items}</{tag}>"
+
+        if ntype == "li":
+            inner = "".join(render_node(c) for c in (content or []))
+            return f"<li>{inner}</li>"
+
+        # Неизвестный тип — просто отрисуем вложенное содержимое
+        if content:
+            return "".join(render_node(c) for c in content)
+        return ""
+
+    # Примитивы (числа, None и т.п.)
+    return html_lib.escape(str(node)) if node is not None else ""
 
 
 # --- Парсеры полей ---
@@ -244,7 +291,6 @@ def parse_duration(duration_text: str) -> dict:
             break
     return result
 
-
 def parse_components(raw: dict, casting_time: str, duration_text: str):
     components = {
         "vocal": False,
@@ -263,17 +309,30 @@ def parse_components(raw: dict, casting_time: str, duration_text: str):
         components["somatic"] = bool(
             api_components.get("somatic") or api_components.get("s")
         )
-        components["material"] = bool(
-            api_components.get("material") or api_components.get("m")
-        )
-        md = (
-            api_components.get("materialDescription")
-            or api_components.get("material_description")
-            or api_components.get("materialDescription")
-            or ""
-        )
-        if md:
-            materials["value"] = md
+
+        # m / material может быть как bool, так и строкой с описанием
+        m_val = api_components.get("m")
+        if m_val is None:
+            m_val = api_components.get("material")
+
+        if isinstance(m_val, str):
+            if m_val.strip():
+                components["material"] = True
+                materials["value"] = m_val.strip()
+        elif m_val:
+            components["material"] = True
+
+        # fallback на явные поля с описанием (на случай других форматов API)
+        if not materials["value"]:
+            md = (
+                api_components.get("materialDescription")
+                or api_components.get("material_description")
+                or ""
+            )
+            if isinstance(md, str) and md.strip():
+                materials["value"] = md.strip()
+                components["material"] = True
+
     elif isinstance(api_components, str):
         c = api_components.lower()
         if "в" in c:
@@ -282,6 +341,9 @@ def parse_components(raw: dict, casting_time: str, duration_text: str):
             components["somatic"] = True
         if "м" in c:
             components["material"] = True
+            mm = re.search(r"\(([^)]+)\)", api_components)
+            if mm:
+                materials["value"] = mm.group(1).strip()
 
     if "ритуал" in casting_time.lower():
         components["ritual"] = True
@@ -296,7 +358,6 @@ def parse_components(raw: dict, casting_time: str, duration_text: str):
             materials["consumed"] = True
 
     return components, materials
-
 
 def analyze_mechanics(plain_description: str, plain_upper: str, level: int) -> dict:
     desc_lower = plain_description.lower()
@@ -391,9 +452,10 @@ def analyze_mechanics(plain_description: str, plain_upper: str, level: int) -> d
     if plain_upper:
         upper_lower = plain_upper.lower()
         scale_match = re.search(
-            r"(?:увеличива[ею]тся|увеличивается|дополнительно)\s*(?:на\s*)?"
-            r"(\d+[кKkK]\d+)",
+            r"(?:увеличива[ею]тся|дополнительн\w*|достижении\s+\d+\s+уровня)"
+            r".*?(\d+[кKkK]\d+)",
             upper_lower,
+            re.IGNORECASE | re.DOTALL,
         )
         if scale_match:
             result["scaling"] = {
@@ -406,7 +468,7 @@ def analyze_mechanics(plain_description: str, plain_upper: str, level: int) -> d
                 "formula": "",
             }
 
-        # Для заговоров — fallback на базовый куб урона
+        # fallback для заговоров — базовый куб урона
         if (
             level == 0
             and not result["scaling"]["formula"]
@@ -415,6 +477,9 @@ def analyze_mechanics(plain_description: str, plain_upper: str, level: int) -> d
             base = result["damage"]["parts"][0][0]
             if re.match(r"\d+d\d+", base):
                 result["scaling"]["formula"] = base
+
+
+
 
     return result
 
@@ -425,23 +490,49 @@ def build_description(raw: dict) -> tuple[str, str]:
     upper_list = raw.get("upper") or []
     level = raw.get("level", 0)
 
-    parts = [f"<p>{p}</p>" for p in desc_list]
+    # Основное описание: строки -> <p>, структурированные узлы -> render_node
+    parts: list[str] = []
+    for node in desc_list:
+        parts.append(render_node(node))
 
+    # Апкаст
+    upper_plain_parts: list[str] = []
     if upper_list:
-        upper_html = ""
-        for i, p in enumerate(upper_list):
-            if i == 0:
-                upper_html += p
-            else:
-                upper_html += f"</p><p>{p}"
-        upper_html += "</p>"
+        # Оригинальная логика склейки строк через </p><p>
+        # (в API upper — почти всегда строки; на случай словарей
+        # рендерим их через render_node).
+        if all(isinstance(n, str) for n in upper_list):
+            upper_html = ""
+            for i, p in enumerate(upper_list):
+                if i == 0:
+                    upper_html += p
+                else:
+                    upper_html += f"</p><p>{p}"
+            upper_html += "</p>"
 
-        prefix = (
-            "<p><strong>Улучшение заговора.</strong> "
-            if level == 0
-            else "<p><strong>Накладывание более высокой ячейкой.</strong> "
-        )
-        parts.append(prefix + upper_html)
+            prefix = (
+                "<p><strong>Улучшение заговора.</strong> "
+                if level == 0
+                else "<p><strong>Накладывание более высокой ячейкой.</strong> "
+            )
+            parts.append(prefix + upper_html)
+            upper_plain_parts.extend(upper_list)
+        else:
+            # Смешанный/структурированный апкаст
+            prefix_plain = (
+                "Улучшение заговора."
+                if level == 0
+                else "Накладывание более высокой ячейкой."
+            )
+            parts.append(
+                f"<p><strong>{prefix_plain}</strong></p>"
+            )
+            for node in upper_list:
+                parts.append(render_node(node))
+                if isinstance(node, str):
+                    upper_plain_parts.append(node)
+                else:
+                    upper_plain_parts.append(strip_html(render_node(node)))
 
     html_text = "".join(parts)
 
@@ -471,7 +562,10 @@ def build_description(raw: dict) -> tuple[str, str]:
     }
 
     stripped = strip_tags(html_text, rules)
-    upper_plain = strip_tags(" ".join(upper_list)) if upper_list else ""
+    upper_plain = " ".join(upper_plain_parts) if upper_plain_parts else ""
+    if upper_plain:
+        # раскрываем {@dice 1к6} → 1к6, {@roll ...} и т.п.
+        upper_plain = strip_tags(upper_plain, rules)
 
     return stripped, upper_plain
 
@@ -498,7 +592,7 @@ def build_spell(raw: dict) -> dict:
     source = raw.get("source") or {}
     src_name = source.get("name") or {}
     book = src_name.get("label") if isinstance(src_name, dict) else src_name
-    sys["source"] = {"book": book or "PHB"}
+    sys["source"] = {"book": book or "PHB", "rules": "2024"}
 
     # --- Уровень, школа ---
     sys["level"] = raw.get("level", 0)
@@ -617,6 +711,7 @@ def main():
         with open(out_file, "w", encoding="utf-8") as f:
             json.dump(all_spells, f, ensure_ascii=False, indent=2)
         print(f"\nСохранено {len(all_spells)} заклинаний в {out_file}")
+
 
 if __name__ == "__main__":
     main()
