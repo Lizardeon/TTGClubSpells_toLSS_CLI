@@ -36,12 +36,15 @@ CLASS_MAPPING = {
     "Волшебник": "wizard",
 }
 
+STANDARD_CLASS_IDS = set(CLASS_MAPPING.values())
+
 DAMAGE_TYPES_MAPPING = {
     # Формы, которые встречаются в тексте
     "излучением": "radiant", "излучению": "radiant",
     "огнём": "fire", "огнем": "fire", "огню": "fire",
     "холодом": "cold", "холоду": "cold",
     "молнией": "lightning", "молнии": "lightning",
+    "электричеством": "lightning", "электричеству": "lightning",
     "звуком": "thunder", "звуку": "thunder",
     "кислотой": "acid", "кислоте": "acid",
     "ядом": "poison", "яду": "poison",
@@ -54,7 +57,23 @@ DAMAGE_TYPES_MAPPING = {
     "колющую": "piercing", "колющей": "piercing",
     "рубящего": "slashing", "рубящий": "slashing", "рубящим": "slashing",
     "рубящую": "slashing", "рубящей": "slashing",
+    "психического": "psychic", "психический": "psychic", "психическая": "psychic",
+    "некротического": "necrotic", "некротический": "necrotic", "некротическая": "necrotic",
+    "огненного": "fire", "огненный": "fire", "огненная": "fire",
+    "холодного": "cold", "холодный": "cold", "холодная": "cold",
+    "звукового": "thunder", "звуковой": "thunder",
+    "кислотного": "acid", "кислотный": "acid",
+    "ядовитого": "poison", "ядовитый": "poison",
+    "силового": "force", "силовой": "force",
+    "электрического": "lightning", "электрический": "lightning",
+    "священного": "radiant", "святого": "radiant",
+    "излучения": "radiant", "излучение": "radiant",
+    
+    
+    
+    
 }
+
 
 SAVE_ABILITIES_MAPPING = {
     "силы": "str",
@@ -108,7 +127,8 @@ def strip_tags(text: str, rules: dict[str, tuple[str, str]] | None = None) -> st
 
     def repl(m: re.Match) -> str:
         tag = m.group("tag")
-        word = m.group("body").split("|", 1)[0].strip()
+        body = m.group("body") or ""
+        word = body.split("|", 1)[0].strip()
         pre, suf = rules.get(tag, ("", ""))
         return f"{pre}{word}{suf}"
 
@@ -119,7 +139,7 @@ def convert_dice_ru_to_en(text: str) -> str:
     """'1к8' -> '1d8', '2К6' -> '2d6'"""
     if not text:
         return ""
-    return re.sub(r'(\d+)\s*[кKkK]\s*(\d+)', r'\1d\2', text)
+    return re.sub(r'(\d+)\s*[кKkKК]\s*(\d+)', r'\1d\2', text)
 
 
 def strip_html(text: str) -> str:
@@ -137,7 +157,10 @@ def render_node(node: Any) -> str:
         # Строки верхнего уровня оборачиваем в <p>, @теги остаются
         # и обрабатываются позже через strip_tags().
         return f"<p>{node}</p>"
-
+    
+    if isinstance(node, list):
+        return "".join(render_node(c) for c in node)
+    
     if isinstance(node, dict):
         ntype = node.get("type")
         content = node.get("content")
@@ -156,8 +179,14 @@ def render_node(node: Any) -> str:
         if ntype == "list":
             ordered = node.get("ordered", False)
             tag = "ol" if ordered else "ul"
-            items = "".join(render_node(c) for c in (content or []))
-            return f"<{tag}>{items}</{tag}>"
+            items_parts = []
+            for c in (content or []):
+                if isinstance(c, list):
+                    inner = "".join(render_node(cc) for cc in c)
+                    items_parts.append(f"<li>{inner}</li>")
+                else:
+                    items_parts.append(render_node(c))
+            return f"<{tag}>{''.join(items_parts)}</{tag}>"
 
         if ntype == "li":
             inner = "".join(render_node(c) for c in (content or []))
@@ -234,23 +263,27 @@ AREA_TYPES_PATTERNS = [
     (r"конус(?:е|ом|а)?\s*(?:радиусом\s+)?(\d+)", "cone"),
     (r"сфер[аыуе]\s*(?:радиусом\s+)?(\d+)", "sphere"),
     (r"в\s+(\d+)[-\s]футов(?:ой|ая|ое)?\s+сфер", "sphere"),
-    (r"куб[ае]?\s*(?:с\s+)?(?:гранью\s+)?(\d+)", "cube"),
+    (r"куб\w*\s+(?:со?\s+)?(?:[а-яё]+\s+){0,2}(\d+)", "cube"),
     (r"цилиндр[ае]?\s*(?:с\s+)?(?:радиусом\s+)?(\d+)", "cylinder"),
     (r"лини[июя]\s*(?:длиной\s+)?(\d+)", "line"),
-    (r"эманаци[еия]\s*(?:на\s+|в\s+)?(\d+)", "radius"),
-    (r"(\d+)[-\s]футов(?:ой|ая|ое)?\s+эманац", "radius"),
-    (r"радиусом\s+(\d+)", "radius"),
+    (r"эмана\w*\s*(?:на\s+|в\s+)?(?:радиус\w*\s+)?(\d+)", "radius"),
+    (r"(\d+)[-\s]футов\w*\s+(?:эмана\w*|радиус\w*)", "radius"),
+    (r"радиус\w*\s+(\d+)", "radius"),
 ]
-
 
 def detect_target_from_description(description_text: str) -> dict | None:
     dt = description_text.lower()
     for pattern, ttype in AREA_TYPES_PATTERNS:
-        m = re.search(pattern, dt)
-        if m:
+        for m in re.finditer(pattern, dt):
+            ctx_before = dt[max(0, m.start() - 60):m.start()]
+            # «свет в радиусе», «слышимый в радиусе» — не область действия
+            if re.search(
+                r"свет\w*|излуча\w*|освеща\w*|ярк\w*|тускл\w*|светящ\w*|слыш\w*",
+                ctx_before,
+            ):
+                continue
             return {"value": int(m.group(1)), "width": None, "units": "ft", "type": ttype}
     return None
-
 
 def parse_target(description_text: str, range_dict: dict, action_type: str) -> dict:
     area = detect_target_from_description(description_text)
@@ -258,14 +291,22 @@ def parse_target(description_text: str, range_dict: dict, action_type: str) -> d
         return area
 
     units = range_dict.get("units")
+
+    # Атака заклинанием всегда нацелена на существо, даже если range = "На себя" (кары)
+    if action_type in ("msak", "rsak"):
+        return {"value": None, "width": None, "units": "ft", "type": "creature"}
+
     if units == "self":
         return {"value": None, "width": None, "units": "ft", "type": ""}
     if units in ("touch", "any", "sight", "spec"):
-        return {"units": "ft", "type": "creature"}
-    if action_type in ("save", "msak", "rsak", "heal"):
-        return {"units": "ft", "type": "creature"}
+        return {"value": None, "width": None, "units": "ft", "type": "creature"}
+    if action_type in ("save", "heal"):
+        return {"value": None, "width": None, "units": "ft", "type": "creature"}
+    if units in ("ft", "mile"):
+        dt = description_text.lower()
+        if re.search(r"существ|цел[ьияе]|целей", dt):
+            return {"value": None, "width": None, "units": "ft", "type": "creature"}
     return {"value": None, "width": None, "units": "ft", "type": ""}
-
 
 DURATION_UNITS_PATTERNS = [
     (r"мгновен", "inst", None),
@@ -351,16 +392,27 @@ def parse_components(raw: dict, casting_time: str, duration_text: str):
         components["concentration"] = True
 
     if materials["value"]:
-        cost_match = re.search(r"стоимостью\s+(\d+)", materials["value"])
+        cost_match = re.search(
+            r"стоимостью\s+(\d[\d\s]*)\s*\+?\s*зм",
+            materials["value"],
+            re.IGNORECASE,
+        )
         if cost_match:
-            materials["cost"] = int(cost_match.group(1))
+            materials["cost"] = int(re.sub(r"\s+", "", cost_match.group(1)))
         if "расходуется" in materials["value"].lower():
             materials["consumed"] = True
-
+            
     return components, materials
 
-def analyze_mechanics(plain_description: str, plain_upper: str, level: int) -> dict:
+
+def analyze_mechanics(
+    plain_description: str,
+    plain_upper: str,
+    level: int,
+    casting_time: str = "",
+) -> dict:
     desc_lower = plain_description.lower()
+    ct_lower = (casting_time or "").lower()
 
     result = {
         "actionType": "util",
@@ -369,74 +421,194 @@ def analyze_mechanics(plain_description: str, plain_upper: str, level: int) -> d
         "scaling": {"mode": "none", "formula": ""},
     }
 
-    # --- actionType ---
-    has_save = "спасброс" in desc_lower
-    has_msak = "рукопашн" in desc_lower and "атака заклинанием" in desc_lower
-    has_rsak = "дальнобойн" in desc_lower and "атака заклинанием" in desc_lower
-    has_heal = any(w in desc_lower for w in ["восстанавлива", "восстановить"])
-    has_temp_hp = "временн" in desc_lower and "хит" in desc_lower
+    # --- Лечение: реальная формула исцеления ---
+    heal_re = re.compile(
+        r"(?<!не может )(?<!не )(?:восстанавлива\w*|восстановить)\s+"
+        r"(?:количество\s+)?(?:хитов\s*,?\s*)?(?:равное\s+)?"
+        r"(\d+)\s*[кKkK]\s*(\d+)"
+        r"(\s*\+\s*(?:ваш\s+)?модификатор\w*)?",
+        re.IGNORECASE,
+    )
+    heal_matches = list(heal_re.finditer(desc_lower))
+    has_heal = bool(heal_matches)
 
-    if has_save:
+    # --- Реальный спасбросок: цель/существо должно совершить/преуспеть ---
+    save_required = False
+    save_pos = None
+
+    for m in re.finditer(
+        r"должн\w*\s+(?:совершить|преуспеть\s+в|сделать)?\s*[^.]{0,40}?спасброс",
+        desc_lower,
+    ):
+        ctx_before = desc_lower[max(0, m.start() - 60):m.start()]
+        # Исключаем условные спасброски нападающего (например, Holy Aura)
+        if re.search(r"нападающ|атакующ|противник", ctx_before):
+            continue
+        if re.search(r"уменьш\w*|сниж\w*|пониж\w*|уменьшающ\w*", ctx_before):
+            continue
+
+        save_required = True
+        save_pos = m.start()
+        break
+
+    # --- Атаки заклинанием / кары ---
+    attack_events: list[tuple[int, str]] = []
+
+    for m in re.finditer(r"рукопашн\w*\s+атак\w*\s+заклинанием", desc_lower):
+        attack_events.append((m.start(), "msak"))
+
+    for m in re.finditer(r"дальнобойн\w*\s+атак\w*\s+заклинанием", desc_lower):
+        attack_events.append((m.start(), "rsak"))
+
+    # Кара после попадания рукопашным оружием/безоружным ударом
+    if "рукопашн" in ct_lower and "попадан" in ct_lower:
+        attack_events.append((0, "msak"))
+
+    # Дополнительный fallback для кар: "поражённая этой атакой" и т.п.
+    smite_desc = re.search(
+        r"(?:поражённая\s+этой\s+атакой|поражённая\s+этим\s+броском\s+атаки|"
+        r"от\s+этой\s+атаки|этой\s+атакой|этим\s+броском\s+атаки)",
+        desc_lower,
+    )
+    if smite_desc and not any(t == "msak" for _, t in attack_events):
+        attack_events.append((smite_desc.start(), "msak"))
+
+    attack_events.sort()
+    first_attack_pos = attack_events[0][0] if attack_events else None
+    first_attack_type = attack_events[0][1] if attack_events else None
+
+    # --- Выбор основного actionType ---
+    if first_attack_type is not None and (
+        not save_required
+        or (save_pos is not None and first_attack_pos <= save_pos)
+    ):
+        result["actionType"] = first_attack_type
+    elif save_required:
         result["actionType"] = "save"
-        for ru, en in SAVE_ABILITIES_MAPPING.items():
-            if f"спасбросок {ru}" in desc_lower or f"спасброске {ru}" in desc_lower:
-                result["save"]["ability"] = en
-                break
-    elif has_msak:
-        result["actionType"] = "msak"
-    elif has_rsak:
-        result["actionType"] = "rsak"
     elif has_heal:
         result["actionType"] = "heal"
-    elif has_temp_hp:
+    else:
         result["actionType"] = "util"
+
+    # --- Способность спасброска ---
+    if result["actionType"] in ("save", "msak", "rsak") or save_required:
+        search_from = save_pos if save_pos is not None else 0
+        best_pos = len(desc_lower) + 1
+        best_en = ""
+        for ru, en in SAVE_ABILITIES_MAPPING.items():
+            forms = (
+                f"спасбросок {ru}", f"спасброске {ru}", f"спасброска {ru}",
+                f"спасброску {ru}", f"спасброски {ru}", f"спасбросков {ru}",
+            )
+            for form in forms:
+                pos = desc_lower.find(form, search_from)
+                if 0 <= pos < best_pos:
+                    best_pos = pos
+                    best_en = en
+        result["save"]["ability"] = best_en
+
+    has_temp_hp = "временн" in desc_lower and "хит" in desc_lower
 
     # --- Damage / Healing dice ---
     if result["actionType"] == "heal":
-        heal_re = re.compile(
-            r"(?:восстанавлива[ею]т|восстановить|восстанавливает)\s+"
-            r"(\d+)\s*[кKkK]\s*(\d+)"
-            r"(\s*\+\s*ваш\s+модификатор)?",
-            re.IGNORECASE,
-        )
-        for m in heal_re.finditer(desc_lower):
+        for m in heal_matches:
             dice = f"{m.group(1)}d{m.group(2)}"
             if m.group(3):
                 dice += " + @mod"
             result["damage"]["parts"].append([dice, "healing"])
     else:
-        dmg_re = re.compile(
+        seen = set()
+
+        # Форма 1: "<кубы> [ + мод ] [прилагательное] урон(а) [тип]"
+        #   "1к8 урона огнём"
+        #   "1к10 колющего урона"
+        #   "1к8 + 3 урона огнём"
+        dmg_forward = re.compile(
             r"(\d+)\s*[кKkK]\s*(\d+)"
-            r"(\s*\+\s*(\d+))?"
-            r"\s*(?:урона|уроно|урон)\s*([а-яё]+(?:\s+[а-яё]+)?)?",
+            r"(?P<mod>\s*\+\s*(?:\d+|(?:ваш\s+)?модификатор\w*))?"
+            r"\s+"
+            r"(?P<pre>(?:[а-яё]+(?:\s*,\s*|\s+(?:или|и)\s+|\s+)){0,4})?"
+            r"(?:урона|уроно|урон)\s*"
+            r"(?P<post>[а-яё]+(?:\s+[а-яё]+)?)?",
             re.IGNORECASE,
         )
-        seen = set()
-        for m in dmg_re.finditer(desc_lower):
-            dice = f"{m.group(1)}d{m.group(2)}"
-            if m.group(3):
-                dice += f" + {m.group(4)}"
-            dtype_text = (m.group(5) or "").strip()
+
+        # Форма 2: "урон(а) <тип> [в размере] <кубы> [ + мод ]"
+        #   "урон силовым полем в размере 1к8 + ваш модификатор..."
+        # И форма: "урон [на] <кубы> [тип]"
+        #   "урон 1к6 огнём"
+        #   "урон на 1к4"
+        dmg_reverse = re.compile(
+            r"(?:урона|уроно|урон)\s+"
+            r"(?:"
+            r"(?P<rev_type>[а-яё]+(?:\s+[а-яё]+)?)\s*"
+            r"(?:(?:в\s+)?размер\w*\s+)?"
+            r"(?P<rev_dice>\d+)\s*[кKkK]\s*(?P<rev_d2>\d+)"
+            r"(?P<rev_mod>\s*\+\s*(?:\d+|(?:ваш\s+)?модификатор\w*))?"
+            r"|"
+            r"(?:на\s+)?"
+            r"(?P<rev_dice2>\d+)\s*[кKkK]\s*(?P<rev_d2_2>\d+)"
+            r"(?P<rev_mod2>\s*\+\s*(?:\d+|(?:ваш\s+)?модификатор\w*))?"
+            r"(?:\s+(?P<rev_type2>[а-яё]+(?:\s+[а-яё]+)?))?"
+            r")",
+            re.IGNORECASE,
+        )
+
+        def _extract_mod(mod_str: str) -> str:
+            if not mod_str:
+                return ""
+            m = re.search(r"\+\s*(\d+)", mod_str)
+            if m:
+                return f" + {m.group(1)}"
+            if "модификатор" in mod_str.lower():
+                return " + @mod"
+            return ""
+
+        def _add_damage_part(dice: str, dtype_text: str, ctx: str) -> None:
             dmg_type = ""
             best_len = 0
+            
             for ru, en in DAMAGE_TYPES_MAPPING.items():
                 if ru in dtype_text and len(ru) > best_len:
                     best_len = len(ru)
                     dmg_type = en
             if not dmg_type:
-                ctx = desc_lower[max(0, m.start() - 100):m.end() + 100]
                 for ru, en in DAMAGE_TYPES_MAPPING.items():
                     if ru in ctx and len(ru) > best_len:
                         best_len = len(ru)
                         dmg_type = en
             key = (dice, dmg_type)
             if key in seen:
-                continue
+                return
             seen.add(key)
             if dmg_type:
                 result["damage"]["parts"].append([dice, dmg_type])
             else:
                 result["damage"]["parts"].append([dice])
+
+        for m in dmg_forward.finditer(desc_lower):
+            dice = f"{m.group(1)}d{m.group(2)}" + _extract_mod(m.group("mod") or "")
+            pre = (m.group("pre") or "").strip()
+            post = (m.group("post") or "").strip()
+            dtype_text = f"{pre} {post}".strip()
+            ctx = desc_lower[max(0, m.start() - 100):m.end() + 100]
+            _add_damage_part(dice, dtype_text, ctx)
+
+        for m in dmg_reverse.finditer(desc_lower):
+            if m.group("rev_dice"):
+                dtype_text = (m.group("rev_type") or "").strip()
+                dice = (
+                    f"{m.group('rev_dice')}d{m.group('rev_d2')}"
+                    + _extract_mod(m.group("rev_mod") or "")
+                )
+            else:
+                dtype_text = (m.group("rev_type2") or "").strip()
+                dice = (
+                    f"{m.group('rev_dice2')}d{m.group('rev_d2_2')}"
+                    + _extract_mod(m.group("rev_mod2") or "")
+                )
+            ctx = desc_lower[max(0, m.start() - 100):m.end() + 100]
+            _add_damage_part(dice, dtype_text, ctx)
 
     # Temp HP (без урона)
     if (
@@ -444,11 +616,17 @@ def analyze_mechanics(plain_description: str, plain_upper: str, level: int) -> d
         and has_temp_hp
         and not result["damage"]["parts"]
     ):
-        temp_match = re.search(r"(\d+)\s*временн", desc_lower)
+        temp_match = re.search(
+            r"((?:\d+[кKkK]\d+)(?:\s*\+\s*\d+)?|\d+)\s*временн",
+            desc_lower,
+        )
+        if temp_match:
+            value = convert_dice_ru_to_en(temp_match.group(1))
+            result["damage"]["parts"].append([value, "temphp"])
         if temp_match:
             result["damage"]["parts"].append([str(temp_match.group(1)), "temphp"])
 
-    # --- Scaling ---
+    # --- Scaling (только из upper) ---
     if plain_upper:
         upper_lower = plain_upper.lower()
         scale_match = re.search(
@@ -478,22 +656,95 @@ def analyze_mechanics(plain_description: str, plain_upper: str, level: int) -> d
             if re.match(r"\d+d\d+", base):
                 result["scaling"]["formula"] = base
 
-
-
-
     return result
 
 
-def build_description(raw: dict) -> tuple[str, str]:
-    """Возвращает (HTML-описание, plain-text апкаста)."""
-    desc_list = raw.get("description") or []
-    upper_list = raw.get("upper") or []
+def node_to_text(node: Any) -> str:
+    """Рекурсивно собирает весь текст из строки или структурного узла description."""
+    if isinstance(node, str):
+        return node
+    if isinstance(node, dict):
+        parts = []
+        if isinstance(node.get("text"), str):
+            parts.append(node["text"])
+        content = node.get("content")
+        if isinstance(content, list):
+            parts.extend(node_to_text(c) for c in content)
+        elif content is not None:
+            parts.append(node_to_text(content))
+        return " ".join(parts)
+    if isinstance(node, list):
+        return " ".join(node_to_text(c) for c in node)
+    return ""
+
+SAGE_ADVICE_RE = re.compile(
+    r"(?:(?:Комментарии\s+из|Смотрите\s+также|См\.?\s*также)\s+)?"
+    r"Сборник\w*\s+советов\s+мудреца",
+    re.IGNORECASE,
+)
+
+def strip_sage_advice(text: str) -> str:
+    if not text:
+        return text
+    m = SAGE_ADVICE_RE.search(text)
+    if not m:
+        return text
+    cut = text[:m.start()]
+    cut = re.sub(
+        r"(?:\s*\{@br\}\s*)+"
+        r"(?:\s*(?:См\.?\s*также|Смотрите\s+также)\s*)?"
+        r"(?:\{@link\s*)?$",
+        "",
+        cut,
+        flags=re.IGNORECASE,
+    )
+    cut = re.sub(r"[\s,;:]+$", "", cut)
+    return cut
+ 
+def build_description(raw: dict) -> tuple[str, str, str]:
+    raw_desc = raw.get("description") or []
+
+    desc_list = []
+    cut_after_sage = False
+    for node in raw_desc:
+        if cut_after_sage:
+            break
+        txt = node_to_text(node)
+        
+        if SAGE_ADVICE_RE.search(txt):
+            if isinstance(node, str):
+                cleaned = strip_sage_advice(node)
+                if cleaned:
+                    desc_list.append(cleaned)
+            cut_after_sage = True
+            continue
+
+        if "изменено эрратой" in txt:
+            continue
+
+        desc_list.append(node)
+
+    raw_upper = raw.get("upper") or []
+    upper_list = []
+    for node in raw_upper:
+        if isinstance(node, str):
+            cleaned = strip_sage_advice(node)
+            if cleaned:
+                upper_list.append(cleaned)
+        else:
+            if "сборник советов мудреца" in node_to_text(node).lower():
+                break
+            upper_list.append(node)
+
     level = raw.get("level", 0)
 
-    # Основное описание: строки -> <p>, структурированные узлы -> render_node
-    parts: list[str] = []
+    # Основное описание
+    main_parts: list[str] = []
     for node in desc_list:
-        parts.append(render_node(node))
+        main_parts.append(render_node(node))
+    main_html = "".join(main_parts)
+
+    parts = list(main_parts)
 
     # Апкаст
     upper_plain_parts: list[str] = []
@@ -524,9 +775,7 @@ def build_description(raw: dict) -> tuple[str, str]:
                 if level == 0
                 else "Накладывание более высокой ячейкой."
             )
-            parts.append(
-                f"<p><strong>{prefix_plain}</strong></p>"
-            )
+            parts.append(f"<p><strong>{prefix_plain}</strong></p>")
             for node in upper_list:
                 parts.append(render_node(node))
                 if isinstance(node, str):
@@ -562,12 +811,14 @@ def build_description(raw: dict) -> tuple[str, str]:
     }
 
     stripped = strip_tags(html_text, rules)
+    main_stripped = strip_tags(main_html, rules)
+    plain_main = strip_html(main_stripped)
+
     upper_plain = " ".join(upper_plain_parts) if upper_plain_parts else ""
     if upper_plain:
-        # раскрываем {@dice 1к6} → 1к6, {@roll ...} и т.п.
         upper_plain = strip_tags(upper_plain, rules)
 
-    return stripped, upper_plain
+    return stripped, upper_plain, plain_main
 
 
 def build_spell(raw: dict) -> dict:
@@ -584,8 +835,7 @@ def build_spell(raw: dict) -> dict:
     sys = spell["system"]
 
     # --- Описание ---
-    desc_html, upper_plain = build_description(raw)
-    plain_desc = strip_html(desc_html)
+    desc_html, upper_plain, plain_main = build_description(raw)
     sys["description"] = {"value": desc_html}
 
     # --- Источник ---
@@ -616,15 +866,15 @@ def build_spell(raw: dict) -> dict:
     sys["components"] = components
     sys["materials"] = materials
 
-    # --- Механика (actionType, save, damage, scaling) ---
-    mech = analyze_mechanics(plain_desc, upper_plain, sys["level"])
+    # --- Механика (только основное описание; upper — только для scaling) ---
+    mech = analyze_mechanics(plain_main, upper_plain, sys["level"], casting_time)
     sys["actionType"] = mech["actionType"]
     sys["damage"] = mech["damage"]
     sys["save"] = mech["save"]
     sys["scaling"] = mech["scaling"]
 
     # --- Цель ---
-    sys["target"] = parse_target(plain_desc, rng, mech["actionType"])
+    sys["target"] = parse_target(plain_main, rng, mech["actionType"])
 
     # --- Служебные поля Foundry ---
     sys["uses"] = {"value": 0, "max": "0", "per": ""}
@@ -638,12 +888,12 @@ def build_spell(raw: dict) -> dict:
     else:
         sys["preparation"] = {"mode": "prepared", "prepared": False}
 
-    # --- Классы ---
+    # --- Классы: только стандартные ---
     classes_list = (raw.get("affiliation") or {}).get("classes") or []
     for cls in classes_list:
         url = cls.get("url", "")
         cls_id = url.split("-")[0] if url else ""
-        if cls_id and cls_id not in spell["classes"]:
+        if cls_id in STANDARD_CLASS_IDS and cls_id not in spell["classes"]:
             spell["classes"].append(cls_id)
 
     return spell
